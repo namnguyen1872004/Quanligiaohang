@@ -14,28 +14,66 @@ QuestPDF.Settings.License = LicenseType.Community;
 // ===================== MVC =====================
 builder.Services.AddControllersWithViews();
 
-// ===================== DI Services =====================
+// ===================== DbContext (MySQL) =====================
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString)));
+
+// ===================== HttpContextAccessor =====================
+builder.Services.AddHttpContextAccessor();
+
+// ===================== DI Services (App) =====================
 builder.Services.AddScoped<IOrderTrackingService, OrderTrackingService>();
 builder.Services.AddScoped<IGeoCodingService, NominatimGeoCodingService>();
 
-// Cho Filter/View inject IHttpContextAccessor
-builder.Services.AddHttpContextAccessor();
+// ✅ Bind config MoMo từ appsettings.json -> class MoMoSettings
+builder.Services.Configure<MoMoSettings>(builder.Configuration.GetSection("MoMo"));
+
+// ✅ Typed HttpClient cho MoMo (khuyên dùng)
+builder.Services.AddHttpClient<IMoMoPaymentService, MoMoPaymentService>((sp, client) =>
+{
+    client.Timeout = TimeSpan.FromSeconds(20);
+    client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+
+    // Nếu bạn muốn set BaseAddress cho đẹp log:
+    var opt = sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<MoMoSettings>>().Value;
+
+    if (!string.IsNullOrWhiteSpace(opt.Endpoint) &&
+        Uri.TryCreate(opt.Endpoint, UriKind.Absolute, out var endpointUri))
+    {
+        client.BaseAddress = new Uri(endpointUri.GetLeftPart(UriPartial.Authority) + "/");
+    }
+});
 
 // ===================== Anti-forgery =====================
-// chạy OK trên http localhost (dev). Production vẫn ok vì SecurePolicy = SameAsRequest.
 builder.Services.AddAntiforgery(o =>
 {
     o.Cookie.Name = "NF.AntiForgery";
     o.Cookie.HttpOnly = true;
-    o.Cookie.SameSite = SameSiteMode.Lax;
-    o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    o.Cookie.IsEssential = true;
+
+    if (builder.Environment.IsDevelopment())
+    {
+        o.Cookie.SameSite = SameSiteMode.Lax;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    }
+    else
+    {
+        o.Cookie.SameSite = SameSiteMode.None;
+        o.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    }
 });
 
 // ===================== Cookie Policy =====================
 builder.Services.Configure<CookiePolicyOptions>(options =>
 {
-    options.MinimumSameSitePolicy = SameSiteMode.Lax;
-    options.Secure = CookieSecurePolicy.SameAsRequest;
+    options.MinimumSameSitePolicy = SameSiteMode.Unspecified;
+    options.Secure = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+
+    options.OnAppendCookie = ctx => AdjustSameSite(ctx.CookieOptions, builder.Environment);
+    options.OnDeleteCookie = ctx => AdjustSameSite(ctx.CookieOptions, builder.Environment);
 });
 
 // ===================== Auth (Cookie) =====================
@@ -49,9 +87,18 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
 
         options.Cookie.Name = "NF.Auth";
         options.Cookie.HttpOnly = true;
-        options.Cookie.SameSite = SameSiteMode.Lax;
         options.Cookie.IsEssential = true;
-        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+
+        if (builder.Environment.IsDevelopment())
+        {
+            options.Cookie.SameSite = SameSiteMode.Lax;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+        }
+        else
+        {
+            options.Cookie.SameSite = SameSiteMode.None;
+            options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+        }
     });
 
 builder.Services.AddAuthorization();
@@ -63,14 +110,18 @@ builder.Services.AddSession(options =>
     options.Cookie.Name = "NF.Session";
     options.Cookie.HttpOnly = true;
     options.Cookie.IsEssential = true;
-    options.Cookie.SameSite = SameSiteMode.Lax;
-    options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
-});
 
-// ===================== DbContext (MySQL) =====================
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString)));
+    if (builder.Environment.IsDevelopment())
+    {
+        options.Cookie.SameSite = SameSiteMode.Lax;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+    }
+    else
+    {
+        options.Cookie.SameSite = SameSiteMode.None;
+        options.Cookie.SecurePolicy = CookieSecurePolicy.Always;
+    }
+});
 
 // ===================== HttpClient (Nominatim) =====================
 builder.Services.AddHttpClient("nominatim", client =>
@@ -94,24 +145,24 @@ builder.Services.AddHttpClient("nominatim", client =>
 var app = builder.Build();
 
 // ===================== Pipeline =====================
-if (!app.Environment.IsDevelopment())
+if (app.Environment.IsDevelopment())
+{
+    app.UseDeveloperExceptionPage();
+}
+else
 {
     app.UseExceptionHandler("/Home/Error");
     app.UseHsts();
-    app.UseHttpsRedirection(); // production nên bật
 }
-// Dev: nếu bạn đã cấu hình HTTPS thì có thể bật dòng dưới
-// else app.UseHttpsRedirection();
 
+app.UseHttpsRedirection();
 app.UseStaticFiles();
-
 app.UseRouting();
 
 // ✅ CookiePolicy phải trước Session/Auth
 app.UseCookiePolicy();
 
 app.UseSession();
-
 app.UseAuthentication();
 app.UseAuthorization();
 
@@ -121,3 +172,20 @@ app.MapControllerRoute(
     pattern: "{controller=Home}/{action=Index}/{id?}");
 
 app.Run();
+
+// ===================== Helpers =====================
+static void AdjustSameSite(CookieOptions options, IWebHostEnvironment env)
+{
+    if (env.IsDevelopment())
+    {
+        if (options.SameSite == SameSiteMode.None)
+            options.SameSite = SameSiteMode.Lax;
+
+        options.Secure = false;
+    }
+    else
+    {
+        options.SameSite = SameSiteMode.None;
+        options.Secure = true;
+    }
+}

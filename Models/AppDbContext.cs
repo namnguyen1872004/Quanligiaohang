@@ -8,7 +8,7 @@ namespace WedNightFury.Models
 
         public DbSet<User> Users { get; set; }
         public DbSet<Order> Orders { get; set; }
-        public DbSet<OrderTrackingEvent> OrderTrackingEvents { get; set; }   // ✅ THÊM
+        public DbSet<OrderTrackingEvent> OrderTrackingEvents { get; set; }
 
         public DbSet<Payment> Payments { get; set; }
         public DbSet<Rating> Ratings { get; set; }
@@ -21,11 +21,12 @@ namespace WedNightFury.Models
         public DbSet<Promotion> Promotions { get; set; }
         public DbSet<AuditLog> AuditLogs { get; set; }
         public DbSet<DriverLocation> DriverLocations { get; set; }
-        public DbSet<GiamGia> GiamGias { get; set; }
-        public DbSet<GiamGia> giamgia { get; set; } = default!;
 
-        
+        // ✅ chỉ cần 1 DbSet<GiamGia> thôi (bạn đang bị trùng)
+        public DbSet<GiamGia> GiamGias { get; set; } = default!;
 
+        // ✅ MoMo drafts
+        public DbSet<MoMoOrderDraft> MoMoOrderDrafts { get; set; } = default!;
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -46,6 +47,19 @@ namespace WedNightFury.Models
                  .WithMany(o => o.TrackingEvents)
                  .HasForeignKey(x => x.OrderId)
                  .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<MoMoOrderDraft>(e =>
+            {
+                e.ToTable("momo_order_drafts");
+                e.HasKey(x => x.Id);
+
+                e.Property(x => x.Status).HasMaxLength(20).IsRequired();
+                e.Property(x => x.MomoOrderId).HasMaxLength(100);
+                e.Property(x => x.MomoMessage).HasMaxLength(500);
+
+                // Amount decimal(18,0)
+                e.Property(x => x.Amount).HasColumnType("decimal(18,0)");
             });
         }
     }

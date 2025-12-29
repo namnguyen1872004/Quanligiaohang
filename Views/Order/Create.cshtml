@@ -114,6 +114,7 @@
                         <input asp-for="ReceiverPhone" class="form-control" />
                     </div>
 
+                    <!-- dropdown id (chỉ phục vụ UI), server lấy text từ hidden Province/District/Ward -->
                     <div class="col-md-4">
                         <label class="form-label">Tỉnh/Thành phố</label>
                         <select id="province" name="ProvinceId" class="form-select"></select>
@@ -236,7 +237,7 @@
 
                     <div class="col-md-4 mt-3">
                         <label class="form-label">Giá trị hàng (VNĐ)</label>
-                        <input id="Value" name="ValueText" class="form-control"
+                        <input id="ValueText" class="form-control"
                                oninput="formatCurrency(this);
                                     document.getElementById('ValueHidden').value=this.value.replace(/\D/g,'');" />
                         <small class="text-muted">Nếu không COD thì để trống hoặc 0.</small>
@@ -365,19 +366,20 @@
                         <div class="form-check">
                             <input class="form-check-input" type="radio" name="ShipPayer"
                                    id="payer-sender" value="sender"
-                                   onchange="onShipPayerChanged(); syncSenderPayMethod(); updateSenderSummary();">
+                                   onchange="onShipPayerChanged(); updateSenderSummary();">
                             <label class="form-check-label" for="payer-sender">Người gửi</label>
                         </div>
 
                         <div class="form-check">
                             <input class="form-check-input" type="radio" name="ShipPayer"
                                    id="payer-receiver" value="receiver" checked
-                                   onchange="onShipPayerChanged(); syncSenderPayMethod(); updateSenderSummary();">
+                                   onchange="onShipPayerChanged(); updateSenderSummary();">
                             <label class="form-check-label" for="payer-receiver">Người nhận</label>
                         </div>
 
                         <small class="text-muted">Mặc định: người nhận trả ship.</small>
 
+                        <!-- ✅ PAYMETHOD UI -->
                         <div class="mt-3 d-none" id="sender-paymethod-wrap">
                             <label class="form-label mb-1">Hình thức thanh toán (người gửi)</label>
 
@@ -385,6 +387,12 @@
                                 <input class="form-check-input" type="radio" name="SenderPayMethodUi"
                                        id="pay-cash" value="cash" checked onchange="syncSenderPayMethod();">
                                 <label class="form-check-label" for="pay-cash">Tiền mặt</label>
+                            </div>
+
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="SenderPayMethodUi"
+                                       id="pay-momo" value="momo" onchange="syncSenderPayMethod();">
+                                <label class="form-check-label" for="pay-momo">MoMo (Sandbox)</label>
                             </div>
 
                             <small class="text-muted">Chỉ hiện khi người gửi trả phí ship.</small>
@@ -409,13 +417,15 @@
         <input type="hidden" id="CodHidden" name="CodAmount" />
         <input type="hidden" id="ValueHidden" name="Value" />
 
+        <!-- ✅ SERVER DÙNG TEXT -->
         <input type="hidden" id="ProvinceHidden" name="Province" />
         <input type="hidden" id="DistrictHidden" name="District" />
         <input type="hidden" id="WardHidden" name="Ward" />
 
+        <!-- ✅ QUAN TRỌNG: controller đọc đúng field này -->
         <input type="hidden" id="SenderPayMethod" name="SenderPayMethod" value="" />
 
-        <!-- ✅ Giữ lại để khỏi lỗi, nhưng Controller không dùng -->
+        <!-- giữ lại -->
         <input type="hidden" id="GiamgiaId" name="GiamgiaId" />
         <input type="hidden" id="DiscountPercent" name="DiscountPercent" />
         <input type="hidden" id="DiscountAmount" name="DiscountAmount" />
@@ -440,7 +450,6 @@
         font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
     }
 
-    /* Hero */
     .order-hero{
         padding: 16px 18px;
         border-radius: 18px;
@@ -491,7 +500,6 @@
         box-shadow: 0 0 0 4px rgba(34,197,94,.18);
     }
 
-    /* Stepper */
     .stepper{
         padding: 12px 14px;
         border-radius: 16px;
@@ -526,7 +534,6 @@
         flex: 0 0 auto;
     }
 
-    /* Section cards */
     .section-card{
         border-radius: 18px;
         border: 1px solid var(--border);
@@ -555,7 +562,6 @@
     .sec-sub{margin-top: 2px; font-size: .92rem;}
     .section-body{ padding: 16px; }
 
-    /* Inputs */
     .form-label{ font-weight: 800; color:#111827; }
     .form-control, .form-select{
         border-radius: 12px;
@@ -568,7 +574,6 @@
         box-shadow: 0 0 0 .2rem rgba(220,53,69,.18);
     }
 
-    /* Tool card around geocode/map */
     .tool-card{
         border: 1px dashed rgba(17,24,39,.14);
         border-radius: 16px;
@@ -576,7 +581,6 @@
         background: rgba(17,24,39,.01);
     }
 
-    /* Map */
     .map-wrap{
         height: 360px;
         border-radius: 14px;
@@ -592,7 +596,6 @@
         box-shadow: 0 8px 18px rgba(17,24,39,.06);
     }
 
-    /* Action bar */
     .action-bar{
         display:flex;
         justify-content:space-between;
@@ -625,7 +628,7 @@
     }
 
     function useOrderValue() {
-        let v = (document.getElementById("Value").value || "").replace(/\D/g, "");
+        let v = (document.getElementById("ValueText").value || "").replace(/\D/g, "");
         document.getElementById("codInput").value = v ? new Intl.NumberFormat("vi-VN").format(v) : "";
         document.getElementById("CodHidden").value = v;
         updateSenderSummary();
@@ -647,25 +650,40 @@
         }
     }
 
+    // ✅ block paymethod chỉ hiện khi người gửi trả ship
     function onShipPayerChanged() {
         const payer = document.querySelector('input[name="ShipPayer"]:checked')?.value || "receiver";
         const wrap = document.getElementById("sender-paymethod-wrap");
-        if (!wrap) return;
 
-        if (payer === "sender") wrap.classList.remove("d-none");
-        else wrap.classList.add("d-none");
+        if (payer === "sender") {
+            wrap?.classList.remove("d-none");
+        } else {
+            wrap?.classList.add("d-none");
+            // reset UI về cash
+            const cash = document.getElementById("pay-cash");
+            if (cash) cash.checked = true;
+        }
+
+        syncSenderPayMethod();
     }
 
+    // ✅ QUAN TRỌNG: hidden SenderPayMethod đúng theo UI
     function syncSenderPayMethod() {
         const payer = document.querySelector('input[name="ShipPayer"]:checked')?.value || "receiver";
         const hidden = document.getElementById("SenderPayMethod");
         if (!hidden) return;
 
-        hidden.value = (payer === "sender") ? "cash" : "";
+        if (payer !== "sender") {
+            hidden.value = "";
+            return;
+        }
+
+        const ui = document.querySelector('input[name="SenderPayMethodUi"]:checked')?.value || "cash";
+        hidden.value = ui; // cash | momo
     }
 
     // =========================================================
-    // PROMO UI (match Controller ValidatePromo: ok, code, percent, cap)
+    // PROMO
     // =========================================================
     let appliedPromo = null; // { code, percent, cap }
 
@@ -675,6 +693,8 @@
     }
 
     function resetPromoUi() {
+        appliedPromo = null;
+
         const err = document.getElementById("promoErr");
         const ok = document.getElementById("promoOk");
 
@@ -690,10 +710,8 @@
     }
 
     document.getElementById("PromoCode")?.addEventListener("input", () => {
-        if (!appliedPromo) return;
         const cur = (document.getElementById("PromoCode")?.value || "").trim();
-        if (!cur || cur.toLowerCase() !== (appliedPromo.code || "").toLowerCase()) {
-            appliedPromo = null;
+        if (!cur) {
             resetPromoUi();
             calculateShipping();
         }
@@ -702,19 +720,10 @@
     function applyDiscountToShip(shipFee) {
         const discountBox = document.getElementById("discount-amount");
         const finalBox = document.getElementById("final-ship-fee");
-        const hidPercent = document.getElementById("DiscountPercent");
-        const hidAmount = document.getElementById("DiscountAmount");
 
         if (!appliedPromo) {
             discountBox.value = "0 đ";
             finalBox.value = money(shipFee);
-
-            document.getElementById("GiamgiaId").value = "";
-            hidPercent.value = "";
-            hidAmount.value = "";
-            document.getElementById("promoErr")?.classList.add("d-none");
-            document.getElementById("promoOk")?.classList.add("d-none");
-
             return shipFee;
         }
 
@@ -723,17 +732,14 @@
 
         let discount = Math.round(shipFee * percent / 100);
         if (cap > 0 && discount > cap) discount = cap;
-        if (discount < 0) discount = 0;
-        if (discount > shipFee) discount = shipFee;
+        discount = Math.max(0, Math.min(discount, shipFee));
 
         const finalFee = Math.max(0, shipFee - discount);
-
         discountBox.value = money(discount);
         finalBox.value = money(finalFee);
 
-        document.getElementById("GiamgiaId").value = "";
-        hidPercent.value = String(percent);
-        hidAmount.value = String(discount);
+        document.getElementById("DiscountPercent").value = String(percent);
+        document.getElementById("DiscountAmount").value = String(discount);
 
         return finalFee;
     }
@@ -749,7 +755,6 @@
         if (!code) {
             err.textContent = "Vui lòng nhập mã.";
             err.classList.remove("d-none");
-            appliedPromo = null;
             resetPromoUi();
             calculateShipping();
             return;
@@ -762,7 +767,6 @@
             if (!data.ok) {
                 err.textContent = data.message || "Mã không hợp lệ.";
                 err.classList.remove("d-none");
-                appliedPromo = null;
                 resetPromoUi();
                 calculateShipping();
                 return;
@@ -784,7 +788,6 @@
         } catch {
             err.textContent = "Không kiểm tra được mã. Vui lòng thử lại.";
             err.classList.remove("d-none");
-            appliedPromo = null;
             resetPromoUi();
             calculateShipping();
         }
@@ -915,17 +918,17 @@
         setHiddenText(wardEl, wardHidden);
     }
 
-    provinceEl.addEventListener("change", () => {
+    provinceEl?.addEventListener("change", () => {
         setHiddenText(provinceEl, provinceHidden);
         loadDistrictsByProvinceId(provinceEl.value);
     });
 
-    districtEl.addEventListener("change", () => {
+    districtEl?.addEventListener("change", () => {
         setHiddenText(districtEl, districtHidden);
         loadWardsByDistrictId(provinceEl.value, districtEl.value);
     });
 
-    wardEl.addEventListener("change", () => {
+    wardEl?.addEventListener("change", () => {
         setHiddenText(wardEl, wardHidden);
     });
 
@@ -1076,23 +1079,22 @@
         if (Array.isArray(list) && list.length > 0) {
             await applyCoordinates(list[0].lat, list[0].lon, false);
         } else {
-            if (coordErr) {
-                coordErr.textContent = "Không tìm được tọa độ từ địa chỉ. Hãy click chọn vị trí trên bản đồ để lấy Lat/Lng.";
-                coordErr.classList.remove("d-none");
-            }
+            coordErr.textContent = "Không tìm được tọa độ từ địa chỉ. Hãy click chọn vị trí trên bản đồ để lấy Lat/Lng.";
+            coordErr.classList.remove("d-none");
         }
     });
 
     // =========================================================
-    // SHIP UI (server sẽ tính lại khi submit)
+    // SHIP
     // =========================================================
     function calculateShipping() {
         let w = parseFloat((document.getElementById("Weight").value || "0").replace(",", ".")) || 0;
 
         if (w <= 0) {
             document.getElementById("shipping-fee").value = "";
-            document.getElementById("ShipFeeHidden").value = "";
-            resetPromoUi();
+            document.getElementById("ShipFeeHidden").value = "0";
+            document.getElementById("discount-amount").value = "0 đ";
+            document.getElementById("final-ship-fee").value = "";
             updateSenderSummary();
             return;
         }
@@ -1114,7 +1116,7 @@
         document.getElementById("shipping-fee").value = money(fee);
 
         const finalFee = applyDiscountToShip(fee);
-        document.getElementById("ShipFeeHidden").value = finalFee;
+        document.getElementById("ShipFeeHidden").value = String(finalFee);
 
         updateSenderSummary();
     }
@@ -1139,8 +1141,8 @@
         updateCoordBadge();
         toggleDetailByPin();
 
-        onShipPayerChanged();
-        syncSenderPayMethod();
+        onShipPayerChanged();   // sẽ sync luôn
+        syncSenderPayMethod();  // gọi lại cho chắc
 
         map = L.map("map").setView([10.8231, 106.6297], 12);
         L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
@@ -1161,11 +1163,24 @@
         form?.addEventListener("submit", async function (e) {
             if (isAutoSubmitting) return;
 
+            // ✅ luôn sync trước submit
             syncSenderPayMethod();
 
+            // ✅ set text địa giới cho server
             setHiddenText(provinceEl, provinceHidden);
             setHiddenText(districtEl, districtHidden);
             setHiddenText(wardEl, wardHidden);
+
+            // ✅ nếu chọn momo mà shipFee = 0 thì cảnh báo (controller sẽ không gọi momo)
+            const payer = document.querySelector('input[name="ShipPayer"]:checked')?.value || "receiver";
+            const spm = (document.getElementById("SenderPayMethod")?.value || "").trim();
+            const shipFee = parseInt(document.getElementById("ShipFeeHidden")?.value || "0", 10) || 0;
+
+            if (payer === "sender" && spm === "momo" && shipFee <= 0) {
+                e.preventDefault();
+                alert("Phí ship đang = 0 nên không thể tạo thanh toán MoMo. Hãy nhập khối lượng > 0.");
+                return;
+            }
 
             const method = document.querySelector('input[name="PickupMethod"]:checked')?.value || "pickup";
             if (method === "dropoff_hub") {
@@ -1177,12 +1192,14 @@
                 }
             }
 
+            // Nếu đã có pin => OK
             if (hasPin()) {
                 coordErr?.classList.add("d-none");
                 addrErr?.classList.add("d-none");
                 return;
             }
 
+            // Không có pin => kiểm tra địa chỉ chi tiết
             const detail = (detailEl?.value || "").trim();
             if (!detail || isTooVagueAddress(detail)) {
                 e.preventDefault();
@@ -1203,15 +1220,17 @@
 
             if (Array.isArray(list) && list.length > 0) {
                 await applyCoordinates(list[0].lat, list[0].lon, false);
+
+                // ✅ sync lại lần nữa trước submit native
+                syncSenderPayMethod();
+
                 isAutoSubmitting = true;
                 form.submit();
                 return;
             }
 
-            if (coordErr) {
-                coordErr.textContent = "Không tìm được tọa độ từ địa chỉ. Hãy click chọn vị trí trên bản đồ để lấy Lat/Lng.";
-                coordErr.classList.remove("d-none");
-            }
+            coordErr.textContent = "Không tìm được tọa độ từ địa chỉ. Hãy click chọn vị trí trên bản đồ để lấy Lat/Lng.";
+            coordErr.classList.remove("d-none");
             document.getElementById("btnGeocode")?.scrollIntoView({ behavior: "smooth", block: "center" });
         });
     });

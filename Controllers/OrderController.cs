@@ -24,6 +24,7 @@ namespace WedNightFury.Controllers
         private readonly AppDbContext _context;
         private readonly HttpClient _nominatim;
         private readonly IOrderTrackingService _tracking;
+        private readonly IMoMoPaymentService _momo;
 
         // ===== GEO CONFIG =====
         private const string GeoEmail = "hoainam1872004@gmail.com";
@@ -51,60 +52,66 @@ namespace WedNightFury.Controllers
         private static (DateTime utc, List<HubMini> hubs)? _hubCache;
         private static readonly TimeSpan HubCacheTtl = TimeSpan.FromMinutes(5);
 
+        // ===== MOMO DRAFT PAYLOAD =====
+        private class OrderDraftPayload
+        {
+            public Order Order { get; set; } = new Order();
+            public string SenderPayMethod { get; set; } = ""; // "cash" | "momo"
+        }
+
         public OrderController(
             AppDbContext context,
             IHttpClientFactory httpClientFactory,
-            IOrderTrackingService tracking)
+            IOrderTrackingService tracking,
+            IMoMoPaymentService momo)
         {
             _context = context;
             _tracking = tracking;
+            _momo = momo;
 
             _nominatim = httpClientFactory.CreateClient("nominatim");
             _nominatim.Timeout = Timeout.InfiniteTimeSpan;
         }
 
         // =========================================================
-        // PUBLIC TRACKING (KHÔNG CẦN ĐĂNG NHẬP)
-        // URL: /Track  (GET hiển thị form)
-        //      /Track  (POST tra cứu)
+        // INDEX (nếu bạn có View Index để hiển thị form Track/Find)
         // =========================================================
+        [AllowAnonymous]
+        public IActionResult Index() => View();
 
+        // =========================================================
+        // PUBLIC TRACKING (KHÔNG CẦN ĐĂNG NHẬP)
+        // =========================================================
         [AllowAnonymous]
         [HttpGet("/Track")]
-        public IActionResult Track()
-        {
-            return View("Track");
-        }
+        public IActionResult Track() => View("Track");
 
         [AllowAnonymous]
         [HttpPost]
-[ValidateAntiForgeryToken]
-public async Task<IActionResult> Find(string keyword)
-{
-    keyword = (keyword ?? "").Trim();
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> Find(string keyword)
+        {
+            keyword = (keyword ?? "").Trim();
+            if (string.IsNullOrWhiteSpace(keyword))
+            {
+                ViewBag.Message = "Vui lòng nhập mã đơn.";
+                return View("Index");
+            }
 
-    if (string.IsNullOrWhiteSpace(keyword))
-    {
-        ViewBag.Message = "Vui lòng nhập mã đơn.";
-        return View("Index"); // hoặc View("Track") tùy tên view
-    }
+            var code = keyword.ToLowerInvariant();
+            var orders = await _context.Orders
+                .Where(o => o.Code != null && o.Code.ToLower() == code)
+                .OrderByDescending(o => o.CreatedAt)
+                .ToListAsync();
 
-    // Chỉ tra theo mã đơn
-    var code = keyword.ToLower();
+            if (orders.Count == 0)
+            {
+                ViewBag.Message = "Không có dữ liệu phù hợp với mã bạn nhập.";
+                return View("Index");
+            }
 
-    var orders = await _context.Orders
-        .Where(o => o.Code != null && o.Code.ToLower() == code)
-        .OrderByDescending(o => o.CreatedAt)
-        .ToListAsync();
-
-    if (orders.Count == 0)
-    {
-        ViewBag.Message = "Không có dữ liệu phù hợp với mã bạn nhập.";
-        return View("Index"); // hoặc view tra cứu
-    }
-
-    return View("TrackResult", orders);
-}
+            return View("TrackResult", orders);
+        }
 
         // =========================================================
         // FORM HELPERS
@@ -124,6 +131,15 @@ public async Task<IActionResult> Find(string keyword)
         }
 
         private static string NormLower(string? s) => (s ?? "").Trim().ToLowerInvariant();
+
+        // ✅ MoMo orderId: ORDER_{draftId}_{yyyyMMddHHmmss}
+        private static int? TryExtractDraftId(string? momoOrderId)
+        {
+            if (string.IsNullOrWhiteSpace(momoOrderId)) return null;
+            var m = Regex.Match(momoOrderId.Trim(), @"ORDER_(\d+)", RegexOptions.IgnoreCase);
+            if (!m.Success) return null;
+            return int.TryParse(m.Groups[1].Value, out var id) ? id : null;
+        }
 
         // =========================================================
         // HUBS (cached)
@@ -227,7 +243,7 @@ public async Task<IActionResult> Find(string keyword)
         }
 
         // =========================================================
-        // CHI TIẾT ĐƠN HÀNG (khách đã đăng nhập)
+        // CHI TIẾT ĐƠN HÀNG
         // =========================================================
         public async Task<IActionResult> Details(int id)
         {
@@ -251,9 +267,7 @@ public async Task<IActionResult> Find(string keyword)
             var userId = HttpContext.Session.GetInt32("UserId");
             if (userId == null) return RedirectToAction("Login", "Auth");
 
-            var query = _context.Orders
-                .AsNoTracking()
-                .Where(o => o.CustomerId == userId);
+            var query = _context.Orders.AsNoTracking().Where(o => o.CustomerId == userId);
 
             if (startDate.HasValue)
             {
@@ -270,9 +284,7 @@ public async Task<IActionResult> Find(string keyword)
             if (!string.IsNullOrEmpty(status) && status != "all")
                 query = query.Where(o => o.Status == status);
 
-            var orders = await query
-                .OrderByDescending(o => o.CreatedAt)
-                .ToListAsync();
+            var orders = await query.OrderByDescending(o => o.CreatedAt).ToListAsync();
 
             ViewBag.TotalOrders = orders.Count;
             ViewBag.PendingOrders = orders.Count(o => o.Status == "pending");
@@ -288,16 +300,14 @@ public async Task<IActionResult> Find(string keyword)
         }
 
         // =========================================================
-        // XUẤT EXCEL (CSV)
+        // XUẤT CSV
         // =========================================================
         public async Task<IActionResult> ExportExcel(DateTime? startDate, DateTime? endDate, string status = "all")
         {
             var userId = HttpContext.Session.GetInt32("UserId");
             if (userId == null) return RedirectToAction("Login", "Auth");
 
-            var query = _context.Orders
-                .AsNoTracking()
-                .Where(o => o.CustomerId == userId);
+            var query = _context.Orders.AsNoTracking().Where(o => o.CustomerId == userId);
 
             if (startDate.HasValue)
             {
@@ -314,9 +324,7 @@ public async Task<IActionResult> Find(string keyword)
             if (!string.IsNullOrEmpty(status) && status != "all")
                 query = query.Where(o => o.Status == status);
 
-            var orders = await query
-                .OrderByDescending(o => o.CreatedAt)
-                .ToListAsync();
+            var orders = await query.OrderByDescending(o => o.CreatedAt).ToListAsync();
 
             var sb = new StringBuilder();
             sb.AppendLine("OrderId,Code,SenderName,ReceiverName,Value,ShipFee,DiscountCode,DiscountAmount,Status,CreatedAt");
@@ -324,7 +332,6 @@ public async Task<IActionResult> Find(string keyword)
             foreach (var o in orders)
             {
                 var createdAtText = FormatDateTimeSafe(o.CreatedAt, "yyyy-MM-dd HH:mm:ss");
-
                 sb.AppendLine(string.Join(",", new[]
                 {
                     o.Id.ToString(),
@@ -341,7 +348,6 @@ public async Task<IActionResult> Find(string keyword)
             }
 
             var csv = sb.ToString();
-
             var utf8WithBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
             var preamble = utf8WithBom.GetPreamble();
             var body = utf8WithBom.GetBytes(csv);
@@ -415,7 +421,7 @@ public async Task<IActionResult> Find(string keyword)
         }
 
         // =========================================================
-        // TÍNH PHÍ SHIP SERVER-SIDE (GIỐNG JS CLIENT)
+        // TÍNH PHÍ SHIP SERVER-SIDE
         // =========================================================
         private decimal CalculateShipFeeSameAsClient(string? areaType, string? pickupMethod, string? serviceLevel, decimal weightKg)
         {
@@ -442,6 +448,103 @@ public async Task<IActionResult> Find(string keyword)
         }
 
         // =========================================================
+        // ✅ FINALIZE DRAFT -> CREATE ORDER (CHỈ KHI MOMO OK)
+        // =========================================================
+        private async Task<(bool ok, int? orderId, string? orderCode, string message)> FinalizeDraftToOrderAsync(
+            int draftId,
+            string momoOrderId,
+            string? momoMessage,
+            CancellationToken ct)
+        {
+            await using var tx = await _context.Database.BeginTransactionAsync(ct);
+
+            var draft = await _context.MoMoOrderDrafts.FirstOrDefaultAsync(x => x.Id == draftId, ct);
+            if (draft == null)
+                return (false, null, null, "Không tìm thấy draft thanh toán.");
+
+            // Idempotent
+            if (draft.OrderId.HasValue && draft.OrderId.Value > 0)
+            {
+                var existed = await _context.Orders.AsNoTracking()
+                    .FirstOrDefaultAsync(o => o.Id == draft.OrderId.Value, ct);
+
+                await tx.CommitAsync(ct);
+                return (true, draft.OrderId.Value, existed?.Code, "Draft đã được finalize trước đó.");
+            }
+
+            if (string.IsNullOrWhiteSpace(draft.PayloadJson))
+                return (false, null, null, "Draft thiếu dữ liệu payload.");
+
+            OrderDraftPayload payload;
+            try
+            {
+                payload = JsonSerializer.Deserialize<OrderDraftPayload>(draft.PayloadJson) ?? new OrderDraftPayload();
+            }
+            catch
+            {
+                return (false, null, null, "Payload JSON không hợp lệ.");
+            }
+
+            var order = payload.Order ?? new Order();
+
+            // ✅ sanitize entity để tránh EF insert nhầm
+            order.Id = 0;
+            order.CustomerId = draft.CustomerId;
+            order.CreatedAt = DateTime.Now;
+            order.Status = "pending";
+
+            // clear navigation nếu có
+            order.HandlingHub = null;
+            order.TrackingEvents = null;
+
+            if (string.IsNullOrWhiteSpace(order.Code))
+                order.Code = $"NF-{DateTime.Now:yyyyMMddHHmmss}-{Random.Shared.Next(100, 999)}";
+
+            _context.Orders.Add(order);
+            await _context.SaveChangesAsync(ct);
+
+            draft.Status = "PAID";
+            draft.PaidAt = DateTime.Now;
+            draft.MomoOrderId = momoOrderId;
+            draft.MomoMessage = momoMessage ?? "";
+            draft.OrderId = order.Id;
+
+            await _context.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+
+            await _tracking.AddAsync(
+                orderId: order.Id,
+                status: "pending",
+                title: "Đã tạo đơn",
+                note: $"Đơn {order.Code} được tạo sau khi thanh toán MoMo.",
+                location: string.IsNullOrWhiteSpace(order.Province) ? order.ReceiverAddress : order.Province,
+                ct: ct);
+
+            await _tracking.AddAsync(
+                orderId: order.Id,
+                status: "pending",
+                title: "Thanh toán MoMo thành công",
+                note: $"MoMo OK. draftId={draftId}, momoOrderId={momoOrderId}, msg={momoMessage}",
+                location: "MoMo",
+                ct: ct);
+
+            return (true, order.Id, order.Code, "Thanh toán OK - đã tạo đơn.");
+        }
+
+        private async Task MarkDraftFailedAsync(int draftId, string momoOrderId, string? message, CancellationToken ct)
+        {
+            var draft = await _context.MoMoOrderDrafts.FirstOrDefaultAsync(x => x.Id == draftId, ct);
+            if (draft == null) return;
+
+            if (draft.OrderId.HasValue && draft.OrderId.Value > 0) return;
+
+            draft.Status = "FAILED";
+            draft.MomoOrderId = momoOrderId;
+            draft.MomoMessage = message ?? "";
+            await _context.SaveChangesAsync(ct);
+        }
+
+        // =========================================================
         // POST /Order/Create
         // =========================================================
         [HttpPost]
@@ -460,9 +563,10 @@ public async Task<IActionResult> Find(string keyword)
             model.ServiceLevel = GetFirstFormValue("ServiceLevel");
             model.ShipPayer = GetFirstFormValue("ShipPayer");
 
+            var senderPayMethod = NormLower(GetFirstFormValue("SenderPayMethod", "senderPayMethod"));
+
             model.Value = ParseDecimal(GetFirstFormValue("Value"));
             model.CodAmount = ParseDecimal(GetFirstFormValue("CodAmount"));
-
             if (model.Weight < 0) model.Weight = 0;
 
             ModelState.Remove(nameof(Order.Value));
@@ -501,7 +605,7 @@ public async Task<IActionResult> Find(string keyword)
                         (string.IsNullOrWhiteSpace(approxAdmin) ? "" : $" - {approxAdmin}");
 
                     TempData["Warning"] =
-                        "Không reverse được địa chỉ từ bản đồ. Đơn vẫn tạo với tọa độ pin." +
+                        "Không reverse được địa chỉ từ bản đồ. Đơn vẫn tiếp tục xử lý theo tọa độ pin." +
                         (string.IsNullOrWhiteSpace(err) ? "" : $" (Lý do: {err})");
                 }
             }
@@ -564,7 +668,7 @@ public async Task<IActionResult> Find(string keyword)
                         return View(model);
                     }
 
-                    TempData["Warning"] = msg + " Đơn vẫn được tạo, admin sẽ cập nhật sau.";
+                    TempData["Warning"] = msg + " Admin sẽ cập nhật sau.";
                 }
             }
 
@@ -590,6 +694,7 @@ public async Task<IActionResult> Find(string keyword)
                 return View(model);
             }
 
+            // ===== ship fee + promo =====
             var shipFeeBase = CalculateShipFeeSameAsClient(
                 areaType: model.AreaType,
                 pickupMethod: model.PickupMethod,
@@ -642,6 +747,58 @@ public async Task<IActionResult> Find(string keyword)
 
             model.ShipFee = shipFeeFinal;
 
+            // =========================================================
+            // ✅ MOMO: CHỈ TẠO ORDER KHI THANH TOÁN OK
+            // =========================================================
+            var shipPayer = NormLower(model.ShipPayer);
+            bool isSenderPayShip = shipPayer == "sender";
+
+            if (isSenderPayShip && senderPayMethod == "momo" && model.ShipFee > 0)
+            {
+                var payload = new OrderDraftPayload
+                {
+                    Order = model,
+                    SenderPayMethod = senderPayMethod
+                };
+
+                var draft = new MoMoOrderDraft
+                {
+                    CustomerId = userId.Value,
+                    Status = "CREATED",
+                    Amount = model.ShipFee,
+                    CreatedAt = DateTime.Now,
+                    PayloadJson = JsonSerializer.Serialize(payload),
+                    OrderId = null,
+                    MomoOrderId = null,
+                    MomoMessage = null,
+                    PaidAt = null
+                };
+
+                _context.MoMoOrderDrafts.Add(draft);
+                await _context.SaveChangesAsync(ct);
+
+                try
+                {
+                    // ✅ FIX: gọi theo vị trí -> không bị lỗi CS1739
+                    var payUrl = await _momo.CreatePaymentAsync(draft.Id, $"DRAFT-{draft.Id}", draft.Amount, ct);
+
+                    TempData["Warning"] = "Đang chuyển sang MoMo Sandbox để thanh toán...";
+                    return Redirect(payUrl);
+                }
+                catch (Exception ex)
+                {
+                    draft.Status = "FAILED";
+                    draft.MomoMessage = "Tạo link thanh toán thất bại: " + ex.Message;
+                    await _context.SaveChangesAsync(ct);
+
+                    ModelState.AddModelError("", "Tạo link thanh toán MoMo thất bại: " + ex.Message);
+                    return View(model);
+                }
+            }
+
+            // =========================================================
+            // ✅ KHÔNG PHẢI MOMO: tạo order ngay
+            // =========================================================
             model.Code = $"NF-{DateTime.Now:yyyyMMddHHmmss}-{Random.Shared.Next(100, 999)}";
             model.Status = "pending";
             model.CreatedAt = DateTime.Now;
@@ -670,6 +827,93 @@ public async Task<IActionResult> Find(string keyword)
             ViewBag.OrderCode = TempData["OrderCode"];
             ViewBag.Warning = TempData["Warning"];
             return View();
+        }
+
+        // =========================================================
+        // ✅ MOMO RETURN (redirectUrl)
+        // =========================================================
+        [AllowAnonymous]
+        [HttpGet]
+        public async Task<IActionResult> MomoReturn(CancellationToken ct)
+        {
+            var momoOrderId = Request.Query["orderId"].ToString();
+            var resultCode = Request.Query["resultCode"].ToString();
+            var message = Request.Query["message"].ToString();
+
+            var draftId = TryExtractDraftId(momoOrderId);
+
+            if (!draftId.HasValue)
+            {
+                TempData["Warning"] = $"Không đọc được draftId từ orderId={momoOrderId}.";
+                return RedirectToAction(nameof(Success));
+            }
+
+            if (resultCode == "0")
+            {
+                var r = await FinalizeDraftToOrderAsync(draftId.Value, momoOrderId, message, ct);
+
+                TempData["Warning"] = r.ok
+                    ? "Thanh toán MoMo thành công! Đã tạo đơn."
+                    : r.message;
+
+                if (r.ok && r.orderId.HasValue)
+                {
+                    TempData["OrderId"] = r.orderId.Value;
+                    TempData["OrderCode"] = r.orderCode ?? "";
+                }
+
+                return RedirectToAction(nameof(Success));
+            }
+            else
+            {
+                await MarkDraftFailedAsync(draftId.Value, momoOrderId, message, ct);
+                TempData["Warning"] = $"Thanh toán MoMo không thành công (resultCode={resultCode}). {message}";
+                return RedirectToAction(nameof(Success));
+            }
+        }
+
+        // =========================================================
+        // ✅ MOMO NOTIFY (ipnUrl) - server-to-server
+        // =========================================================
+        [AllowAnonymous]
+        [HttpPost]
+        [IgnoreAntiforgeryToken]
+        public async Task<IActionResult> MomoNotify(CancellationToken ct)
+        {
+            string body;
+            using (var reader = new System.IO.StreamReader(Request.Body, Encoding.UTF8))
+            {
+                body = await reader.ReadToEndAsync();
+            }
+
+            if (string.IsNullOrWhiteSpace(body))
+                return Ok(new { message = "empty" });
+
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                var root = doc.RootElement;
+
+                var momoOrderId = root.TryGetProperty("orderId", out var oid) ? oid.GetString() : null;
+                var resultCode = root.TryGetProperty("resultCode", out var rc) ? rc.GetInt32() : -999;
+                var message = root.TryGetProperty("message", out var msg) ? msg.GetString() : "";
+
+                var draftId = TryExtractDraftId(momoOrderId);
+
+                if (draftId.HasValue && !string.IsNullOrWhiteSpace(momoOrderId))
+                {
+                    if (resultCode == 0)
+                        await FinalizeDraftToOrderAsync(draftId.Value, momoOrderId!, message, ct);
+                    else
+                        await MarkDraftFailedAsync(draftId.Value, momoOrderId!, message, ct);
+                }
+
+                return Ok(new { message = "ok" });
+            }
+            catch
+            {
+                return Ok(new { message = "invalid_json" });
+            }
         }
 
         // =========================================================
@@ -714,12 +958,12 @@ public async Task<IActionResult> Find(string keyword)
                         continue;
                     }
 
-                    var body = await res.Content.ReadAsStringAsync(linked.Token);
+                    var respBody = await res.Content.ReadAsStringAsync(linked.Token);
 
                     if (!res.IsSuccessStatusCode)
-                        return (null, $"HTTP {(int)res.StatusCode}: {Trim160(body)}");
+                        return (null, $"HTTP {(int)res.StatusCode}: {Trim160(respBody)}");
 
-                    using var doc = JsonDocument.Parse(body);
+                    using var doc = JsonDocument.Parse(respBody);
                     var root = doc.RootElement;
 
                     var display = root.TryGetProperty("display_name", out var dispEl) ? dispEl.GetString() : null;
